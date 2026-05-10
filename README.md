@@ -1,36 +1,49 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# Party Brackets
 
-## Getting Started
+Single-elimination bracket runner for house-party games (darts, pool, Jenga, cornhole, dominoes, …). Built for in-person LAN use: one host runs the laptop, everyone else opens its IP and signs up / clicks winners.
 
-First, run the development server:
+## Stack
+
+- Next.js (App Router) + TypeScript
+- Prisma + SQLite (file at `prisma/dev.db`)
+- Tailwind CSS
+
+## Setup
+
+```bash
+npm install
+npx prisma migrate dev --name init
+```
+
+## Run
 
 ```bash
 npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+The dev script binds to `0.0.0.0:3000`. To find your LAN IP on macOS:
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+```bash
+ipconfig getifaddr en0       # Wi-Fi
+# or
+ipconfig getifaddr en1       # Ethernet (varies)
+```
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+Share `http://<your-ip>:3000` with the room. Make sure the laptop's firewall lets connections through on port 3000.
 
-## Learn More
+## Reset / backup
 
-To learn more about Next.js, take a look at the following resources:
+The whole DB is one SQLite file:
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+- **Wipe**: `rm prisma/dev.db prisma/dev.db-journal` then re-run `npx prisma migrate dev`.
+- **Backup**: `cp prisma/dev.db prisma/dev.db.bak-$(date +%Y%m%d)`.
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
+## Trust model
 
-## Deploy on Vercel
+There is **no auth**. Anyone with the URL can sign up, generate brackets, and report match winners. This is intentional — it's a tool for in-person parties where everyone is in the same room. Don't expose the URL to the open internet.
 
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
+## Test
 
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+```bash
+npm test
+```
