@@ -46,6 +46,8 @@ model Game {
   format      GameFormat
   bracketType BracketType @default(SINGLE)
   status      GameStatus  @default(SIGNUPS_OPEN)
+  playAreas   Int         @default(1)
+  isActive    Boolean     @default(false)
   createdAt   DateTime    @default(now())
   entrants    Entrant[]
   matches     Match[]

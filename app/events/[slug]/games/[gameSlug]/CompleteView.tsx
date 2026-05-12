@@ -1,5 +1,6 @@
 import BracketView from "./BracketView";
 import { resetBracket } from "@/app/actions/brackets";
+import { BracketSection, BracketType } from "@/app/generated/prisma/enums";
 
 interface EntrantLite {
   id: string;
@@ -11,6 +12,7 @@ interface MatchLite {
   id: string;
   round: number;
   slot: number;
+  bracketSection: BracketSection;
   entrantA: EntrantLite | null;
   entrantB: EntrantLite | null;
   winnerEntrantId: string | null;
@@ -22,37 +24,143 @@ interface MatchLite {
 interface CompleteViewProps {
   game: {
     id: string;
+    bracketType: BracketType;
     matches: MatchLite[];
+    entrants: { id: string }[];
   };
 }
 
 /**
- * Complete state of the bracket page.
+ * Pick first/second/third placements from a completed game.
  *
- * Shows a champion banner naming the winner of the final (the match with no
- * downstream successor). The bracket itself stays visible read-only via
- * BracketView. Reset is gated behind a `<details>` toggle so the destructive
- * action requires an extra deliberate click.
+ * Layout depends on whether a loser bracket exists:
+ *  - LB + grand final (DOUBLE): 1st = GF winner, 2nd = GF loser, 3rd = LB final loser.
+ *  - LB without grand final (SINGLE with consolation): 1st = WB final winner, 2nd = LB final winner, 3rd = LB final loser.
+ *  - No LB (SINGLE plain): 1st = WB final winner, 2nd = WB final loser, no 3rd.
  */
+function computePlacements(
+  matches: MatchLite[],
+): { first: EntrantLite | null; second: EntrantLite | null; third: EntrantLite | null } {
+  const wbFinal =
+    matches.find(
+      (m) =>
+        m.bracketSection === BracketSection.WINNERS &&
+        m.winnerNextMatchId === null,
+    ) ?? null;
+  const lbMatches = matches.filter(
+    (m) => m.bracketSection === BracketSection.LOSERS,
+  );
+  // LB final: in SINGLE-with-consolation it has winnerNextMatchId === null;
+  // in DOUBLE it feeds the grand final (winnerNextMatchId set). Pick the
+  // highest-round LB match either way.
+  const lbFinal =
+    lbMatches.reduce<MatchLite | null>(
+      (best, m) => (best === null || m.round > best.round ? m : best),
+      null,
+    ) ?? null;
+  const gf =
+    matches.find((m) => m.bracketSection === BracketSection.GRAND_FINAL) ?? null;
+  const hasFullLoserBracket = lbMatches.length > 1;
+  const isThirdPlaceOnly = lbMatches.length === 1 && !gf;
+
+  const otherOf = (match: MatchLite | null): EntrantLite | null => {
+    if (!match || !match.winnerEntrantId) return null;
+    if (match.winnerEntrantId === match.entrantA?.id) return match.entrantB;
+    if (match.winnerEntrantId === match.entrantB?.id) return match.entrantA;
+    return null;
+  };
+
+  if (gf) {
+    // Double-elim: 1st = GF winner, 2nd = GF loser, 3rd = LB final loser.
+    return {
+      first: gf.winner ?? null,
+      second: otherOf(gf),
+      third: otherOf(lbFinal),
+    };
+  }
+  if (hasFullLoserBracket) {
+    // Full consolation LB: 1st = WB final winner, 2nd = LB final winner,
+    // 3rd = LB final loser.
+    return {
+      first: wbFinal?.winner ?? null,
+      second: lbFinal?.winner ?? null,
+      third: otherOf(lbFinal),
+    };
+  }
+  if (isThirdPlaceOnly) {
+    // Minimal 3rd-place playoff: 1st = WB final winner, 2nd = WB final loser
+    // (lost the championship), 3rd = 3rd-place match winner.
+    return {
+      first: wbFinal?.winner ?? null,
+      second: otherOf(wbFinal),
+      third: lbFinal?.winner ?? null,
+    };
+  }
+  return {
+    first: wbFinal?.winner ?? null,
+    second: otherOf(wbFinal),
+    third: null,
+  };
+}
+
 export default function CompleteView({ game }: CompleteViewProps) {
-  const finalMatch = game.matches.find((m) => m.winnerNextMatchId === null);
-  const champion = finalMatch?.winner ?? null;
+  const { first, second, third } = computePlacements(game.matches);
 
   return (
     <div className="space-y-6">
-      <div className="rounded-lg border-2 border-green-500 bg-green-50 p-6 text-center">
-        <p className="text-sm font-semibold uppercase tracking-wide text-green-700">
-          Champion
-        </p>
-        <p className="mt-2 text-3xl font-bold text-green-900">
-          {champion?.displayName ?? "Unknown"}
-        </p>
+      <div className="relative overflow-hidden rounded-2xl border border-amber-200 bg-gradient-to-br from-amber-50 via-yellow-50 to-amber-100 p-8 text-center shadow-md dark:border-amber-700/60 dark:from-amber-950/60 dark:via-yellow-950/40 dark:to-amber-900/40">
+        <div className="absolute inset-0 bg-[radial-gradient(circle_at_top,rgba(251,191,36,0.25),transparent_60%)] pointer-events-none dark:bg-[radial-gradient(circle_at_top,rgba(251,191,36,0.18),transparent_60%)]" />
+        <div className="relative space-y-3">
+          <div className="text-6xl" aria-hidden>
+            🏆
+          </div>
+          <p className="text-xs font-bold uppercase tracking-[0.2em] text-amber-700 dark:text-amber-300">
+            Champion
+          </p>
+          <p className="text-4xl font-bold text-amber-900 dark:text-amber-100">
+            {first?.displayName ?? "Unknown"}
+          </p>
+          {(second || third) && (
+            <div className="mt-4 flex justify-center gap-6 text-sm">
+              {second && (
+                <div className="space-y-0.5">
+                  <p className="text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                    2nd
+                  </p>
+                  <p className="font-semibold text-slate-800 dark:text-slate-100">
+                    🥈 {second.displayName}
+                  </p>
+                </div>
+              )}
+              {third && (
+                <div className="space-y-0.5">
+                  <p className="text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                    3rd
+                  </p>
+                  <p className="font-semibold text-slate-800 dark:text-slate-100">
+                    🥉 {third.displayName}
+                  </p>
+                </div>
+              )}
+            </div>
+          )}
+          {game.bracketType === BracketType.DOUBLE && (
+            <p className="mt-3 text-[10px] uppercase tracking-wider text-amber-700/70 dark:text-amber-300/70">
+              Double elimination
+            </p>
+          )}
+        </div>
       </div>
 
-      <BracketView game={game} showResetWithoutForce={false} />
+      <BracketView
+        game={game}
+        showResetWithoutForce={false}
+        scheduledActiveMatchIds={null}
+        scheduledUpNextMatchIds={new Set()}
+      />
 
-      <details className="mt-6 text-sm text-gray-600">
-        <summary className="cursor-pointer focus:outline-none focus:ring-2 focus:ring-blue-500 rounded">
+      <details className="text-sm text-slate-500 dark:text-slate-400">
+        <summary className="cursor-pointer hover:text-slate-700 focus:outline-none focus:ring-2 focus:ring-slate-400 rounded inline-block dark:hover:text-slate-200">
           Reset bracket
         </summary>
         <form action={resetBracket} className="mt-2 space-y-1">
@@ -60,7 +168,7 @@ export default function CompleteView({ game }: CompleteViewProps) {
           <input type="hidden" name="force" value="true" />
           <button
             type="submit"
-            className="text-red-600 underline hover:text-red-800 focus:outline-none focus:ring-2 focus:ring-red-500 rounded"
+            className="text-sm font-medium text-red-700 hover:text-red-900 focus:outline-none focus:ring-2 focus:ring-red-500 rounded dark:text-red-400 dark:hover:text-red-300"
           >
             Confirm reset (deletes all results)
           </button>

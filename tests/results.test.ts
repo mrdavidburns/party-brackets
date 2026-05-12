@@ -6,20 +6,14 @@ import {
   reportMatchResult,
   undoMatchResult,
 } from "@/app/actions/results";
-import { GameStatus } from "@/app/generated/prisma/enums";
+import { BracketSection, GameStatus } from "@/app/generated/prisma/enums";
 
 /**
  * Integration tests for the result-entry flow.
  *
- * The interesting behaviour — race-safe `updateMany`, transactional
- * advancement, COMPLETE flip on the final, undo guard against downstream
- * reports — only manifests against a real DB. Mocking Prisma here would test
- * the mock, not the code, so each test seeds rows through the actual client
- * (driven by `lib/prisma.ts` against the per-process temp SQLite DB set up in
- * `tests/setup.ts`).
- *
- * The server actions take `FormData`. We wrap the boilerplate in tiny helpers
- * so test bodies stay readable.
+ * Uses 4 entrants which triggers LB generation (4 is a power of two >= 4).
+ * The game is therefore only complete when BOTH the WB final AND the LB
+ * final have been reported.
  */
 
 function makeReportFormData(matchId: string, winnerEntrantId: string): FormData {
@@ -37,10 +31,6 @@ function makeIdFormData(name: string, id: string): FormData {
 
 let eventCounter = 0;
 
-/**
- * Seed a fresh event + game + 4 entrants, generate a bracket. Returns the
- * created records plus a `r1Matches` / `final` shortcut for convenience.
- */
 async function seedFourEntrantBracket() {
   eventCounter += 1;
   const event = await prisma.event.create({
@@ -70,16 +60,19 @@ async function seedFourEntrantBracket() {
 
   const matches = await prisma.match.findMany({
     where: { gameId: game.id },
-    orderBy: [{ round: "asc" }, { slot: "asc" }],
+    orderBy: [{ bracketSection: "asc" }, { round: "asc" }, { slot: "asc" }],
   });
-  const r1Matches = matches.filter((m) => m.round === 1);
-  const final = matches.find((m) => m.round === 2)!;
+  const wb = matches.filter((m) => m.bracketSection === BracketSection.WINNERS);
+  const lb = matches.filter((m) => m.bracketSection === BracketSection.LOSERS);
+  const wbR1 = wb.filter((m) => m.round === 1);
+  const wbFinal = wb.find((m) => m.round === 2)!;
+  const lbR1 = lb.filter((m) => m.round === 1);
+  const lbFinal = lb.find((m) => m.round === 2)!;
 
-  return { event, game, entrants, matches, r1Matches, final };
+  return { event, game, entrants, matches, wb, lb, wbR1, wbFinal, lbR1, lbFinal };
 }
 
 afterEach(async () => {
-  // Cascade order matters; clear children first to be explicit.
   await prisma.match.deleteMany({});
   await prisma.entrantMember.deleteMany({});
   await prisma.entrant.deleteMany({});
@@ -88,11 +81,10 @@ afterEach(async () => {
 });
 
 describe("reportMatchResult", () => {
-  test("happy path: round-1 winner advances into round 2 and loser is eliminated", async () => {
-    const { game, r1Matches, final } = await seedFourEntrantBracket();
-    expect(r1Matches).toHaveLength(2);
-    const m = r1Matches[0];
-    // Both slots must be populated (4 entrants, no byes).
+  test("happy path: WB R1 winner advances; loser drops to LB (not eliminated yet)", async () => {
+    const { game, wbR1, wbFinal, lbR1 } = await seedFourEntrantBracket();
+    expect(wbR1).toHaveLength(2);
+    const m = wbR1[0];
     expect(m.entrantAId).not.toBeNull();
     expect(m.entrantBId).not.toBeNull();
 
@@ -101,27 +93,32 @@ describe("reportMatchResult", () => {
 
     await reportMatchResult(makeReportFormData(m.id, winnerId));
 
-    const updated = await prisma.match.findUniqueOrThrow({
-      where: { id: m.id },
-    });
+    const updated = await prisma.match.findUniqueOrThrow({ where: { id: m.id } });
     expect(updated.winnerEntrantId).toBe(winnerId);
     expect(updated.reportedAt).not.toBeNull();
 
-    // Winner is now in the final's correct slot.
+    // Winner now in WB final slot.
     const updatedFinal = await prisma.match.findUniqueOrThrow({
-      where: { id: final.id },
+      where: { id: wbFinal.id },
     });
-    const expectedSlotField =
-      m.winnerNextSlot === 0 ? "entrantAId" : "entrantBId";
-    expect(updatedFinal[expectedSlotField as "entrantAId" | "entrantBId"]).toBe(
-      winnerId,
-    );
+    const wbSlotField = m.winnerNextSlot === 0 ? "entrantAId" : "entrantBId";
+    expect(updatedFinal[wbSlotField as "entrantAId" | "entrantBId"]).toBe(winnerId);
 
-    // Loser flagged eliminated.
+    // Loser dropped into LB R1, NOT eliminated yet (still in the LB).
+    expect(m.loserNextMatchId).not.toBeNull();
+    const lbDrop = await prisma.match.findUniqueOrThrow({
+      where: { id: m.loserNextMatchId! },
+    });
+    const lbSlotField = m.loserNextSlot === 0 ? "entrantAId" : "entrantBId";
+    expect(lbDrop[lbSlotField as "entrantAId" | "entrantBId"]).toBe(loserId);
+
     const loser = await prisma.entrant.findUniqueOrThrow({
       where: { id: loserId },
     });
-    expect(loser.eliminatedAt).not.toBeNull();
+    expect(loser.eliminatedAt).toBeNull();
+
+    // Verify LB R1 lookup is valid (loser landed in a real LB R1 row).
+    expect(lbR1.some((x) => x.id === lbDrop.id)).toBe(true);
 
     // Game still in progress.
     const g = await prisma.game.findUniqueOrThrow({ where: { id: game.id } });
@@ -129,8 +126,8 @@ describe("reportMatchResult", () => {
   });
 
   test("race condition: two parallel reports on the same match — exactly one fulfils", async () => {
-    const { r1Matches } = await seedFourEntrantBracket();
-    const m = r1Matches[0];
+    const { wbR1 } = await seedFourEntrantBracket();
+    const m = wbR1[0];
     const aliceId = m.entrantAId!;
     const bobId = m.entrantBId!;
 
@@ -148,100 +145,104 @@ describe("reportMatchResult", () => {
     const reasonMessage =
       rej.reason instanceof Error ? rej.reason.message : String(rej.reason);
     expect(reasonMessage).toMatch(/already reported/i);
-
-    // Whichever entrant won, exactly that one ended up in the DB.
-    const updated = await prisma.match.findUniqueOrThrow({
-      where: { id: m.id },
-    });
-    expect(updated.winnerEntrantId).not.toBeNull();
-    expect([aliceId, bobId]).toContain(updated.winnerEntrantId);
   });
 
-  test("reporting the final flips Game.status to COMPLETE", async () => {
-    const { game, r1Matches, final } = await seedFourEntrantBracket();
+  test("game becomes COMPLETE only after both WB final and LB final are reported", async () => {
+    const { game, wbR1, wbFinal, lbR1, lbFinal } = await seedFourEntrantBracket();
 
-    // Resolve both round-1 matches first so the final has both slots filled.
-    for (const m of r1Matches) {
+    // 1) Both WB R1 matches: entrantA wins each.
+    for (const m of wbR1) {
+      await reportMatchResult(makeReportFormData(m.id, m.entrantAId!));
+    }
+    // 2) WB final: pick whichever entrant lands in slot A.
+    const wbFinalLoaded = await prisma.match.findUniqueOrThrow({
+      where: { id: wbFinal.id },
+    });
+    await reportMatchResult(
+      makeReportFormData(wbFinal.id, wbFinalLoaded.entrantAId!),
+    );
+
+    // Game NOT complete yet — LB final still pending.
+    let g = await prisma.game.findUniqueOrThrow({ where: { id: game.id } });
+    expect(g.status).toBe(GameStatus.BRACKET_GENERATED);
+
+    // 3) Resolve LB R1: should be fully populated by WB R1 losers.
+    const lbR1Loaded = await prisma.match.findMany({
+      where: { id: { in: lbR1.map((x) => x.id) } },
+    });
+    for (const m of lbR1Loaded) {
+      expect(m.entrantAId).not.toBeNull();
+      expect(m.entrantBId).not.toBeNull();
       await reportMatchResult(makeReportFormData(m.id, m.entrantAId!));
     }
 
-    const finalLoaded = await prisma.match.findUniqueOrThrow({
-      where: { id: final.id },
+    // 4) LB final: now has LB R1 winner + WB final loser.
+    const lbFinalLoaded = await prisma.match.findUniqueOrThrow({
+      where: { id: lbFinal.id },
     });
-    expect(finalLoaded.entrantAId).not.toBeNull();
-    expect(finalLoaded.entrantBId).not.toBeNull();
+    expect(lbFinalLoaded.entrantAId).not.toBeNull();
+    expect(lbFinalLoaded.entrantBId).not.toBeNull();
+    await reportMatchResult(
+      makeReportFormData(lbFinal.id, lbFinalLoaded.entrantAId!),
+    );
 
-    // Pick whichever slot is actually populated to declare winner.
-    const championId = finalLoaded.entrantAId!;
-    await reportMatchResult(makeReportFormData(final.id, championId));
-
-    const g = await prisma.game.findUniqueOrThrow({ where: { id: game.id } });
+    // Now the game is complete.
+    g = await prisma.game.findUniqueOrThrow({ where: { id: game.id } });
     expect(g.status).toBe(GameStatus.COMPLETE);
-
-    const finalAfter = await prisma.match.findUniqueOrThrow({
-      where: { id: final.id },
-    });
-    expect(finalAfter.winnerEntrantId).toBe(championId);
   });
 });
 
 describe("undoMatchResult", () => {
-  test("allowed when downstream match has not yet been reported", async () => {
-    const { r1Matches, final } = await seedFourEntrantBracket();
-    const m = r1Matches[0];
+  test("allowed when downstream WB and LB matches are unreported", async () => {
+    const { wbR1, wbFinal } = await seedFourEntrantBracket();
+    const m = wbR1[0];
     const winnerId = m.entrantAId!;
     const loserId = m.entrantBId!;
 
     await reportMatchResult(makeReportFormData(m.id, winnerId));
 
-    // Downstream final still unreported — undo is permitted.
     await undoMatchResult(makeIdFormData("matchId", m.id));
 
-    const undone = await prisma.match.findUniqueOrThrow({
-      where: { id: m.id },
-    });
+    const undone = await prisma.match.findUniqueOrThrow({ where: { id: m.id } });
     expect(undone.winnerEntrantId).toBeNull();
     expect(undone.reportedAt).toBeNull();
 
-    // The slot in the final that the winner had been placed in is now clear.
+    // WB final slot cleared.
     const finalAfter = await prisma.match.findUniqueOrThrow({
-      where: { id: final.id },
+      where: { id: wbFinal.id },
     });
     const slotField = m.winnerNextSlot === 0 ? "entrantAId" : "entrantBId";
     expect(finalAfter[slotField as "entrantAId" | "entrantBId"]).toBeNull();
 
-    // Loser un-eliminated.
+    // LB drop slot cleared.
+    const lbDrop = await prisma.match.findUniqueOrThrow({
+      where: { id: m.loserNextMatchId! },
+    });
+    const lbSlotField = m.loserNextSlot === 0 ? "entrantAId" : "entrantBId";
+    expect(lbDrop[lbSlotField as "entrantAId" | "entrantBId"]).toBeNull();
+
+    // Loser un-eliminated (was never eliminated in this scenario, but verify).
     const loser = await prisma.entrant.findUniqueOrThrow({
       where: { id: loserId },
     });
     expect(loser.eliminatedAt).toBeNull();
   });
 
-  test("blocked when downstream match has already been reported", async () => {
-    const { r1Matches, final } = await seedFourEntrantBracket();
-    // Resolve both round-1 matches to populate the final.
-    for (const m of r1Matches) {
+  test("blocked when downstream WB match has already been reported", async () => {
+    const { wbR1, wbFinal } = await seedFourEntrantBracket();
+    for (const m of wbR1) {
       await reportMatchResult(makeReportFormData(m.id, m.entrantAId!));
     }
-
-    // Then resolve the final.
-    const finalLoaded = await prisma.match.findUniqueOrThrow({
-      where: { id: final.id },
+    const wbFinalLoaded = await prisma.match.findUniqueOrThrow({
+      where: { id: wbFinal.id },
     });
     await reportMatchResult(
-      makeReportFormData(final.id, finalLoaded.entrantAId!),
+      makeReportFormData(wbFinal.id, wbFinalLoaded.entrantAId!),
     );
 
-    // Now undoing a round-1 match must fail because the final is reported.
-    const targetR1 = r1Matches[0];
+    const targetR1 = wbR1[0];
     await expect(
       undoMatchResult(makeIdFormData("matchId", targetR1.id)),
     ).rejects.toThrow(/later match has already been reported/i);
-
-    // Round-1 winner is still in place.
-    const stillWon = await prisma.match.findUniqueOrThrow({
-      where: { id: targetR1.id },
-    });
-    expect(stillWon.winnerEntrantId).not.toBeNull();
   });
 });

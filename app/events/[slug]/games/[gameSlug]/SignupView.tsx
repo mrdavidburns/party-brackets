@@ -12,23 +12,22 @@ interface SignupViewProps {
       members: Array<{ id: string; name: string }>;
     }>;
   };
+  knownNames: string[];
+  knownPairs: Array<{ member1: string; member2: string }>;
 }
 
-/**
- * Signup state of the bracket page.
- *
- * Renders the signup form (1 input for SOLO, 2 for PAIR), the current entrant
- * roster with per-row remove buttons, and a "Generate bracket" button that is
- * disabled when fewer than 2 entrants are registered.
- */
-export default function SignupView({ game }: SignupViewProps) {
+export default function SignupView({
+  game,
+  knownNames,
+  knownPairs,
+}: SignupViewProps) {
   const isPair = game.format === GameFormat.PAIR;
   const canGenerate = game.entrants.length >= 2;
 
   return (
-    <div className="space-y-8">
-      <section className="space-y-3">
-        <h2 className="text-xl font-semibold">Sign up</h2>
+    <div className="space-y-6">
+      <section className="rounded-2xl border border-slate-200 bg-white shadow-sm p-6 space-y-4 dark:border-slate-800 dark:bg-slate-900">
+        <h2 className="text-lg font-semibold dark:text-slate-100">Sign up</h2>
         <form action={addEntrant} className="flex flex-wrap gap-2">
           <input type="hidden" name="gameId" value={game.id} />
           <label htmlFor="member1" className="sr-only">
@@ -40,7 +39,9 @@ export default function SignupView({ game }: SignupViewProps) {
             required
             maxLength={120}
             placeholder={isPair ? "First player" : "Name"}
-            className="flex-1 min-w-[8rem] rounded border border-gray-300 px-3 py-2 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
+            list={knownNames.length > 0 ? "known-names" : undefined}
+            autoComplete="off"
+            className="flex-1 min-w-[8rem] rounded-lg border border-slate-300 bg-white px-4 py-2.5 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:placeholder:text-slate-500"
           />
           {isPair && (
             <>
@@ -53,44 +54,109 @@ export default function SignupView({ game }: SignupViewProps) {
                 required
                 maxLength={120}
                 placeholder="Second player"
-                className="flex-1 min-w-[8rem] rounded border border-gray-300 px-3 py-2 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
+                list={knownNames.length > 0 ? "known-names" : undefined}
+                autoComplete="off"
+                className="flex-1 min-w-[8rem] rounded-lg border border-slate-300 bg-white px-4 py-2.5 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:placeholder:text-slate-500"
               />
             </>
           )}
           <button
             type="submit"
-            className="rounded bg-black px-4 py-2 text-white hover:bg-gray-800 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-blue-500"
+            className="rounded-lg bg-gradient-to-br from-indigo-600 to-violet-600 px-5 py-2.5 font-medium text-white shadow-sm hover:from-indigo-500 hover:to-violet-500 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-indigo-500 transition"
           >
             Add
           </button>
         </form>
+        {knownNames.length > 0 && (
+          <datalist id="known-names">
+            {knownNames.map((n) => (
+              <option key={n} value={n} />
+            ))}
+          </datalist>
+        )}
+        {!isPair && knownNames.length > 0 && (
+          <div className="space-y-2 border-t border-slate-100 pt-4 dark:border-slate-800">
+            <p className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+              Quick add
+            </p>
+            <div className="flex flex-wrap gap-2">
+              {knownNames.map((n) => (
+                <form key={n} action={addEntrant} className="inline-block">
+                  <input type="hidden" name="gameId" value={game.id} />
+                  <input type="hidden" name="member1" value={n} />
+                  <button
+                    type="submit"
+                    className="rounded-full border border-slate-200 bg-white px-3 py-1 text-sm text-slate-700 shadow-sm hover:border-indigo-300 hover:bg-indigo-50 hover:text-indigo-700 focus:outline-none focus:ring-2 focus:ring-indigo-500 transition dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200 dark:hover:border-indigo-500 dark:hover:bg-indigo-950/40 dark:hover:text-indigo-300"
+                  >
+                    + {n}
+                  </button>
+                </form>
+              ))}
+            </div>
+          </div>
+        )}
+        {isPair && knownPairs.length > 0 && (
+          <div className="space-y-2 border-t border-slate-100 pt-4 dark:border-slate-800">
+            <p className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+              Quick add pairs
+            </p>
+            <div className="flex flex-wrap gap-2">
+              {knownPairs.map((p) => {
+                const key = `${p.member1}|${p.member2}`;
+                return (
+                  <form
+                    key={key}
+                    action={addEntrant}
+                    className="inline-block"
+                  >
+                    <input type="hidden" name="gameId" value={game.id} />
+                    <input type="hidden" name="member1" value={p.member1} />
+                    <input type="hidden" name="member2" value={p.member2} />
+                    <button
+                      type="submit"
+                      className="rounded-full border border-slate-200 bg-white px-3 py-1 text-sm text-slate-700 shadow-sm hover:border-indigo-300 hover:bg-indigo-50 hover:text-indigo-700 focus:outline-none focus:ring-2 focus:ring-indigo-500 transition dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200 dark:hover:border-indigo-500 dark:hover:bg-indigo-950/40 dark:hover:text-indigo-300"
+                    >
+                      + {p.member1} & {p.member2}
+                    </button>
+                  </form>
+                );
+              })}
+            </div>
+          </div>
+        )}
       </section>
 
-      <section className="space-y-3">
-        <h2 className="text-xl font-semibold">
-          Entrants ({game.entrants.length})
-        </h2>
+      <section className="rounded-2xl border border-slate-200 bg-white shadow-sm p-6 space-y-3 dark:border-slate-800 dark:bg-slate-900">
+        <div className="flex items-baseline justify-between">
+          <h2 className="text-lg font-semibold dark:text-slate-100">Entrants</h2>
+          <span className="text-sm text-slate-500 dark:text-slate-400">
+            {game.entrants.length} signed up
+          </span>
+        </div>
         {game.entrants.length === 0 ? (
-          <p className="text-gray-500">
+          <p className="text-sm text-slate-500 dark:text-slate-400">
             No entrants yet — sign someone up above.
           </p>
         ) : (
-          <ul className="space-y-2">
-            {game.entrants.map((entrant) => (
+          <ul className="divide-y divide-slate-100 dark:divide-slate-800">
+            {game.entrants.map((entrant, idx) => (
               <li
                 key={entrant.id}
-                className="flex items-center justify-between rounded border border-gray-200 bg-white p-3"
+                className="flex items-center justify-between gap-3 py-2.5"
               >
-                <span className="font-medium">{entrant.displayName}</span>
+                <div className="flex items-center gap-3">
+                  <span className="inline-flex h-6 w-6 items-center justify-center rounded-full bg-slate-100 text-xs font-semibold text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+                    {idx + 1}
+                  </span>
+                  <span className="font-medium text-slate-900 dark:text-slate-100">
+                    {entrant.displayName}
+                  </span>
+                </div>
                 <form action={removeEntrant}>
-                  <input
-                    type="hidden"
-                    name="entrantId"
-                    value={entrant.id}
-                  />
+                  <input type="hidden" name="entrantId" value={entrant.id} />
                   <button
                     type="submit"
-                    className="text-sm text-red-600 underline hover:text-red-800 focus:outline-none focus:ring-2 focus:ring-red-500 rounded"
+                    className="text-sm text-slate-400 hover:text-red-600 focus:outline-none focus:ring-2 focus:ring-red-500 rounded dark:text-slate-500 dark:hover:text-red-400"
                   >
                     Remove
                   </button>
@@ -101,18 +167,18 @@ export default function SignupView({ game }: SignupViewProps) {
         )}
       </section>
 
-      <section className="space-y-3">
+      <section>
         <form action={generateBracket}>
           <input type="hidden" name="gameId" value={game.id} />
           <button
             type="submit"
             disabled={!canGenerate}
-            className="rounded bg-blue-700 px-4 py-2 text-white hover:bg-blue-800 disabled:bg-gray-300 disabled:text-gray-500 disabled:cursor-not-allowed focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-blue-500"
+            className="w-full rounded-xl bg-gradient-to-br from-indigo-600 to-violet-600 px-5 py-3 text-base font-semibold text-white shadow-md hover:from-indigo-500 hover:to-violet-500 disabled:bg-gradient-to-br disabled:from-slate-300 disabled:to-slate-300 disabled:text-slate-500 disabled:cursor-not-allowed disabled:shadow-none focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-indigo-500 transition dark:disabled:from-slate-700 dark:disabled:to-slate-700 dark:disabled:text-slate-500"
           >
             Generate bracket
           </button>
           {!canGenerate && (
-            <p className="mt-2 text-sm text-gray-500">
+            <p className="mt-2 text-center text-xs text-slate-500 dark:text-slate-400">
               At least 2 entrants are required.
             </p>
           )}
