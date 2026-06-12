@@ -3,6 +3,10 @@ import Link from "next/link";
 import { prisma } from "@/lib/prisma";
 import { createEvent } from "@/app/actions/events";
 
+// The event list must reflect the live database on every request; without
+// this the page is prerendered at build time (when no database exists).
+export const dynamic = "force-dynamic";
+
 export default async function Home() {
   const events = await prisma.event.findMany({
     orderBy: { createdAt: "desc" },
